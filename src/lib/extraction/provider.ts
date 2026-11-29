@@ -13,6 +13,22 @@ export type ExtractionProvider = {
   extract: (sourceUrl: string | null, text: string, options?: ExtractionOptions) => Promise<unknown>;
 };
 
+function recoverIngredientListTitle(response: unknown): unknown {
+  if (!response || typeof response !== 'object' || 'error' in response || 'alternatives' in response) return response;
+  if ('title' in response && response.title != null &&
+      (typeof response.title !== 'string' || response.title.trim() !== '')) return response;
+  if (!('ingredients' in response) || !Array.isArray(response.ingredients)) return response;
+  const name = response.ingredients[0]?.name;
+  if (typeof name !== 'string') return response;
+
+  const candidate = {...response, title: name.trim()};
+  const parsed = importExtractionSchema.safeParse(candidate);
+  if (!parsed.success) return response;
+  const {completeness, steps, missingFields} = parsed.data;
+  return completeness === 'incomplete' && steps.length === 0 &&
+    missingFields.length === 1 && missingFields[0] === 'instructions' ? candidate : response;
+}
+
 export function withValidationRepair(provider: ExtractionProvider): ExtractionProvider {
   return {...provider, extract: async (sourceUrl, text, options) => {
     const deadline = Date.now() + Math.min(40000, options?.timeoutMs ?? 40000);
@@ -20,7 +36,11 @@ export function withValidationRepair(provider: ExtractionProvider): ExtractionPr
     const ratioError=()=>new SourceReadError('Ingredient ratios could not be preserved reliably. Paste the full caption or enter the formula manually.');
     // Ambiguous attribution cannot be repaired by asking a model to guess.
     if(evidence.kind==='ambiguous')throw ratioError();
-    const raw = await provider.extract(sourceUrl, text, {...options, timeoutMs: Math.max(1, deadline - Date.now())});
+    const extract = async (callOptions: ExtractionOptions) => {
+      const response = await provider.extract(sourceUrl, text, callOptions);
+      return callOptions.mode === 'import' ? recoverIngredientListTitle(response) : response;
+    };
+    const raw = await extract({...options, timeoutMs: Math.max(1, deadline - Date.now())});
     const parsed = (options?.mode === 'import' ? importExtractionSchema : recipeSchema).safeParse(raw);
     const fidelity=options?.mode==='import'&&parsed.success?ratioFidelityIssues(evidence,importExtractionSchema.parse(raw)):[];
     const refused = Boolean(raw && typeof raw === 'object' && 'error' in raw);
@@ -37,7 +57,7 @@ export function withValidationRepair(provider: ExtractionProvider): ExtractionPr
       ? 'Verify these are food ingredient formulas, never metaphors or marketing. Preserve every explicit ingredient ratio, variant label and product qualifier. Use part units, not absolute amounts. Separate alternatives; never invent a method. Source ratio evidence: '+JSON.stringify(evidence.formulas)+'; '+fidelity.join('; ')
       : repairImportRefusal ? 'The source includes multiple measured ingredients. Missing instructions alone are not a reason to refuse in import mode. Preserve those source-backed ingredients with completeness=incomplete, missingFields=[instructions], steps=[] when no method is present. Never invent a method. If ingredients genuinely cannot be extracted, keep the refusal.'
       : parsed.success?'':parsed.error.issues.map(issue => `${issue.path.join('.')}: ${issue.message}`).join('; ');
-    const repaired=await provider.extract(sourceUrl, text, {...options, timeoutMs: remaining, validationFeedback});
+    const repaired=await extract({...options, timeoutMs: remaining, validationFeedback});
     if(evidence.kind==='formulas'){
       const value=importExtractionSchema.safeParse(repaired);
       if(!value.success||ratioFidelityIssues(evidence,value.data).length)throw ratioError();

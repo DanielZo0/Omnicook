@@ -90,6 +90,39 @@ test('import refusal on non-recipe content stays a refusal',async()=>{
 });
 
 const ratioCaption='Recipe ratios\nDark chocolate: 1 part chocolate : 1 part heavy cream\nMilk chocolate: 1.5 parts chocolate : 1 part heavy cream\nWhite chocolate: 2 parts chocolate : 1 part heavy cream';
+const ingredientList = {
+  ingredients: [
+    {position: 0, name: ' bouillon de légumes ', quantity: '500', unit: 'ml', notes: 'à 1 litre'},
+    {position: 1, name: 'farine', quantity: '1 à 2', unit: 'cas'},
+  ],
+  steps: [], completeness: 'incomplete', missingFields: ['instructions'],
+};
+for (const title of [undefined, null, '  ', 'Titre fourni']) {
+  test(`ingredient list preserves fields with title ${JSON.stringify(title)}`, async () => {
+    const requests = responses([{...ingredientList, title}]);
+    const result = await selectExtractionProvider().extract(null, 'Ingrédients', {mode: 'import'});
+    assert.deepEqual(result, {...ingredientList, title: title?.trim() || 'bouillon de légumes'});
+    assert.equal(requests.length, 1);
+  });
+}
+for (const [label, overrides] of Object.entries({
+  empty: {ingredients: []}, malformed: {servings: -1}, alternatives: {alternatives: []},
+  complete: {completeness: 'complete'}, method: {steps: [{position: 0, instruction: 'Mélanger.'}]},
+  numericTitle: {title: 24}, missingIngredients: {missingFields: ['ingredients']},
+})) {
+  test(`title recovery leaves ${label} to provider repair`, async () => {
+    const repaired = {...ingredientList, title: 'Titre corrigé'};
+    const requests = responses([{...ingredientList, title: null, ...overrides}, repaired]);
+    assert.deepEqual(await selectExtractionProvider().extract(null, 'Ingrédients', {mode: 'import'}), repaired);
+    assert.equal(requests.length, 2);
+  });
+}
+test('explicit refusal with ingredient fields stays a refusal', async () => {
+  const refusal = {...ingredientList, title: null, error: 'insufficient_recipe_content'};
+  const requests = responses([refusal]);
+  assert.deepEqual(await selectExtractionProvider().extract(null, 'Ingrédients', {mode: 'import'}), refusal);
+  assert.equal(requests.length, 1);
+});
 function ratioOutput(){const {inspectRatioEvidence}=require('../src/lib/extraction/ratio-evidence.ts');return {title:'Ganache',ingredients:[],steps:[],completeness:'incomplete',missingFields:['instructions'],alternatives:inspectRatioEvidence(ratioCaption).formulas.map((f,i)=>({id:'formula-'+i,label:f.label,ingredients:f.ingredients.map((r,position)=>({...r,position}))}))};}
 test('parts refusal and structurally valid ratio loss share one bounded repair',async()=>{
  for(const first of [{error:'insufficient_recipe_content'},{title:'Ganache',ingredients:[{position:0,name:'chocolate',quantity:null}],steps:[],completeness:'incomplete',missingFields:['instructions']}]){
