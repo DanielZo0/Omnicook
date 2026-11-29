@@ -5,6 +5,33 @@ const {importExtractionSchema}=require('../src/lib/extraction/import-schema.ts')
 const partial=importExtractionSchema.parse({title:'Nascondini',ingredients:[['farina','350','g'],['burro','140','g'],['latte','80','ml']].map(([name,quantity,unit],position)=>({name,quantity,unit,position})),steps:[],completeness:'incomplete',missingFields:['instructions']});
 const complete={...partial,steps:[{position:0,instruction:'Impastate poi infornate per 30 minuti.'}],completeness:'complete',missingFields:[]};
 afterEach(()=>mock.restoreAll());
+test('untitled French Instagram caption imports as an editable ingredient list', async () => {
+  const {withValidationRepair} = require('../src/lib/extraction/provider.ts');
+  const source = 'https://www.instagram.com/reel/DgF1NHyOpSZ/?gwpx=ZnZkNWNlczBwbzIx';
+  const caption = 'Ingrédients : 500 ml à 1 litre de bouillon de légumes, 1 à 2 cas de farine. Épices : coriandre.';
+  mock.method(dns, 'lookup', async () => [{address: '93.184.215.14', family: 4}]);
+  mock.method(global, 'fetch', async () => new Response(`<meta property="og:description" content="${caption}">`, {
+    headers: {'Content-Type': 'text/html'},
+  }));
+  const ingredients = [
+    {name: 'bouillon de légumes', quantity: '500', unit: 'ml', notes: 'à 1 litre'},
+    {name: 'farine', quantity: '1 à 2', unit: 'cas', notes: null},
+    {name: 'coriandre', quantity: null, unit: null, notes: 'Épices'},
+  ].map((item, position) => ({...item, position, aisle: 'Pantry'}));
+  const extract = mock.fn(async (_url, text) => {
+    assert.ok(text.includes(caption));
+    return {title: null, ingredients, steps: [], completeness: 'incomplete', missingFields: ['instructions']};
+  });
+  const result = await importRecipe({source}, withValidationRepair({name: 'groq', extract}));
+  assert.equal(extract.mock.callCount(), 1);
+  assert.equal(result.sourceUrl, source);
+  assert.equal(result.status, 'incomplete');
+  assert.deepEqual(result.missingFields, ['instructions']);
+  assert.equal(result.draft.title, 'bouillon de légumes');
+  assert.deepEqual(result.draft.ingredients, ingredients);
+  assert.deepEqual(result.draft.steps, []);
+  for (const field of ['prepMinutes', 'cookMinutes', 'servings']) assert.equal(result.draft[field], null);
+});
 test('ingredients-only caption returns usable partial draft and complete Italian caption succeeds',async()=>{
  const provider={name:'groq',extract:async(_url,text,opts)=>{assert.equal(opts.mode,'import');return text==='complete'?complete:partial}};
  const a=await importRecipe({source:'caption'},provider);assert.equal(a.status,'incomplete');assert.equal(a.draft.ingredients.length,3);assert.equal(a.draft.steps.length,0);
